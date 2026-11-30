@@ -13,6 +13,7 @@
 import { normAddr } from '../core/types.ts';
 import { fetchJson } from '../core/http.ts';
 import type { AppCtx } from '../core/ctx.ts';
+import { KV_WRITES_OFF } from '../worker-kv.ts';
 
 const ES = 'https://api.etherscan.io/v2/api';
 const TOPIC_DEPOSIT = '0xa945e51eec50ab98c161376f0db4cf2aeba3ec92755fe2fcd388bdbbb80ff196';
@@ -130,6 +131,11 @@ async function txSenderOf(chain: string, key: string, chainId: number, hash: str
 
 // Возвращает короткий статус для журнала; null — тихий успешный проход.
 export async function collectMixerIndex(ctx: AppCtx): Promise<string | null> {
+  // v7.2.2: рубильник KV-записей (19.11). Без чекпоинтов каждый 5-минутный прогон
+  // сканировал бы одно и то же окно — впустую тратя внешние RPC-запросы и записи D1,
+  // поэтому при выключенных записях индексация приостанавливается целиком.
+  // Статус без префикса ERROR — крон молчит, в журнал ошибок не пишем.
+  if (KV_WRITES_OFF) return 'SKIP: KV-записи отключены — mixindex приостановлен';
   const key = ctx.cfg.etherscanKey;
   const chains = [...new Set(TORNADO_INSTANCES.map((i) => i.chain))];
   const rr = parseInt((await ctx.kv.get('mixidx:rr')) ?? '0', 10) || 0;
