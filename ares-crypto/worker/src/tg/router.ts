@@ -9,6 +9,7 @@ import { renderReport, renderTxCard, renderTraceProgress, renderTraceResult, esc
 import type { WalletReport } from '../core/types.ts';
 import { reportKb, txKb, historyKb, p2pKb, watchAlertKb, transhKb, menuPanel, menuMessage } from './keyboards.ts';
 import { buildTxHistoryPdf, explorerTxUrl, CHAIN_NAMES } from './txpdf.ts';
+import { buildAmlPdf } from './amlpdf.ts';
 import type { ChainId } from '../core/types.ts';
 import { resolveInput, suggestFixes } from '../core/detect.ts';
 import { runTrace } from '../engine/tracer.ts';
@@ -780,6 +781,27 @@ async function handleCallback(deps: RouterDeps, data: string, chatId: number, cb
         const fname = `tx-${chain}-${arg.slice(0, 7)}-${new Date().toISOString().slice(0, 10)}.pdf`;
         const capNote = r.deep ? '' : ` Сеть ${esc(CHAIN_NAMES[chain] ?? chain)} отдаёт историю одной страницей.`;
         await api.sendDocument(chatId, pdf, fname, `Все транзакции: ${r.txs.length} шт · ${CHAIN_NAMES[chain] ?? chain}${capNote}. Клик по txid открывает эксплорер.`);
+      } catch (e) {
+        await api.sendMessage(chatId, friendlyError(e));
+      }
+      return;
+    }
+    case 'amlpdf': {
+      // AML/KYT-досье PDF прямо в чат, без входа в mini-app (23.12, заказчик).
+      // Квота — как у /aml: полный отчёт с withAml считается AML-проверкой.
+      const q = await checkQuota(ctx, chatId, 'aml');
+      if (!q.ok) { await api.sendMessage(chatId, quotaText('aml', q.left, q.resetLocal)); return; }
+      const adapter = deps.registry.get(chain as ChainId);
+      if (!adapter || !arg) { await api.sendMessage(chatId, 'Не распознал адрес для AML-досье.'); return; }
+      await api.sendMessage(chatId, '🛡 Собираю AML/KYT-досье в PDF: скоринг, exposure, источники риска…');
+      try {
+        const rep = await buildWalletReport(ctx, deps.registry, arg, { withAml: true });
+        const aml = rep.chains[0]?.aml;
+        await incQuota(ctx, chatId, 'aml');
+        if (!aml) { await api.sendMessage(chatId, 'AML-оценка недоступна для этого ввода.'); return; }
+        const pdf = await buildAmlPdf(rep);
+        const fname = `aml-${chain}-${arg.slice(0, 7)}-${new Date().toISOString().slice(0, 10)}.pdf`;
+        await api.sendDocument(chatId, pdf, fname, `AML/KYT-досье: риск ${aml.score}/100 · ${rep.chains[0].chain.toUpperCase()} · собрано в чате, без входа в mini-app.`);
       } catch (e) {
         await api.sendMessage(chatId, friendlyError(e));
       }
