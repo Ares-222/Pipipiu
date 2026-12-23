@@ -11,7 +11,9 @@ import monoBuf from './fonts/DejaVuSansMono.subset.ttf';
 import type { Tx } from '../core/types.ts';
 
 const A4_W = 595.28, A4_H = 841.89, MARGIN = 36;
-const COL = [22, 76, 12, 88, 152, 173.28]; // № время стрелка сумма контрагент txid
+// v8.4 (заказчик): колонка «Контрагент» расширена под ПОЛНЫЙ адрес (TRON 34 / ETH 42 симв.);
+// колонка TxID ужата — ссылка всё равно короткая и кликабельная.
+const COL = [22, 66, 12, 78, 236, 109.28]; // № время стрелка сумма контрагент txid
 const TABLE_X = MARGIN;
 const TABLE_W = COL.reduce((a, b) => a + b, 0);
 
@@ -65,10 +67,6 @@ function fmtDate(ts: number): string {
 
 function shortHash(h: string): string {
   return h.length > 18 ? `${h.slice(0, 8)}${'\u2026'}${h.slice(-6)}` : h;
-}
-
-function shortAddr(a: string): string {
-  return a.length > 14 ? `${a.slice(0, 10)}${'\u2026'}${a.slice(-4)}` : a;
 }
 
 // Link-аннотация (public recipe pdf-lib): Rect в координатах от нижнего левого угла.
@@ -165,7 +163,7 @@ export async function buildTxHistoryPdf(txs: Tx[], meta: TxPdfMeta): Promise<Uin
   y -= 14;
 
   // ---- шапка таблицы ----
-  const heads = ['#', 'Время', '', 'Сумма / токен', 'Контрагент', 'TxID (клик — эксплорер)'];
+  const heads = ['#', 'Время', '', 'Сумма / токен', 'Контрагент (полный адрес)', 'TxID (клик — эксплорер)'];
   const drawTableHeader = (p: PDFPage) => {
     p.drawRectangle({ x: TABLE_X, y: y - 14, width: TABLE_W, height: 14, color: C_PANEL });
     let x = TABLE_X;
@@ -188,14 +186,15 @@ export async function buildTxHistoryPdf(txs: Tx[], meta: TxPdfMeta): Promise<Uin
       drawTableHeader(np);
     }
     const t = sorted[i];
-    const rowH = 12.6;
+    const isIn = t.direction === 'in';
+    const isOut = t.direction === 'out';
+    const label = isIn ? t.labelFrom?.name : t.labelTo?.name;
+    const rowH = label ? 21 : 12.6; // v8.4: у строки с меткой — вторая строка, адрес не режется
     if (i % 2 === 1) {
       pages[pages.length - 1].drawRectangle({ x: TABLE_X, y: y - rowH, width: TABLE_W, height: rowH, color: C_PANEL });
     }
     const p = pages[pages.length - 1];
     let x = TABLE_X;
-    const isIn = t.direction === 'in';
-    const isOut = t.direction === 'out';
     const arrow = isIn ? ARROW_IN : isOut ? ARROW_OUT : ARROW_SELF;
     const dirColor = isIn ? C_IN : isOut ? C_OUT : C_MUTED;
 
@@ -209,8 +208,10 @@ export async function buildTxHistoryPdf(txs: Tx[], meta: TxPdfMeta): Promise<Uin
     draw(p, `${sign}${fmtAmount(t.amount)} ${t.asset}`, x + 4, y - 2.5, 6.8, mono, C_TEXT);
     x += COL[3];
     const cp = isIn ? t.from : t.to;
-    const label = isIn ? t.labelFrom?.name : t.labelTo?.name;
-    draw(p, label ? `${label.slice(0, 20)}` : shortAddr(cp), x + 4, y - 2.5, 6.8, mono, label ? C_INFO : C_TEXT);
+    // v8.4 (заказчик): полный адрес кошелька; длинные (BTC/SOL/ETH) — мельче, но целиком
+    const addrSize = cp.length > 38 ? 5.8 : 6.8;
+    draw(p, cp, x + 4, y - 2.5, addrSize, mono, label ? C_INFO : C_TEXT);
+    if (label) draw(p, label.slice(0, 34), x + 4, y - 12.3, 6.3, sans, C_INFO);
     x += COL[4];
     const hashText = shortHash(t.hash);
     draw(p, hashText, x + 4, y - 2.5, 6.8, mono, C_INFO);

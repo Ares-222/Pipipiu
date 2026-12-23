@@ -78,6 +78,7 @@ export interface Tx {
   fee: number;                // native units
   direction: Direction;       // relative to the queried address
   kind: TxKind;
+  status?: 'success' | 'failed'; // v8.4: contractRet из full-node — для карточки транзакции
   memo?: string;
   labelFrom?: Label | null;
   labelTo?: Label | null;

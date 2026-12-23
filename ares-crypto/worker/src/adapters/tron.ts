@@ -112,7 +112,7 @@ export class TronAdapter implements ChainAdapter {
       chain: 'tron',
       addr,
       balanceNative: balanceSun / 1e6,
-      tokens: [],
+      tokens: await this.mapTokens(d?.trc20 as Record<string, unknown>[] | undefined, scan),
       txCount: scan?.totalTransactionCount ?? undefined,
       createdAt: createdAtMs ? Math.floor(createdAtMs / 1000) : undefined,
       // measured: Tronscan accountType === 2 (number) or 'ContractAccount' for contracts;
@@ -128,20 +128,48 @@ export class TronAdapter implements ChainAdapter {
     };
   }
 
-  async tokens(addr: string): Promise<TokenBalance[]> {
-    // Tronscan gives full TRC-20 list with symbols (official API).
-    try {
-      const scan = await fetchJson<TronScanAccount>(
-        `${TS}/api/account?address=${addr}`,
-        { provider: 'tronscan', breaker: this.ctx.breaker },
-      );
-      const out: TokenBalance[] = (scan.trc20token_balances ?? [])
-        .map((t) => ({ symbol: t.tokenAbbr || t.tokenId, contract: t.tokenId, amount: toNum(t.balance) / 10 ** (t.tokenDecimal || 6), decimals: t.tokenDecimal || 6 }))
-        .filter((t) => t.amount > 0);
-      return out;
-    } catch {
-      return [];
+  // v8.4 (заказчик: «показывает trx только»): полный список токенов. Раньше tokens()
+  // ходил только на tronscan (trc20token_balances) — из CF он часто недоступен и список
+  // приходил пустым. Теперь TronGrid первично (/v1/accounts → поле trc20), tronscan —
+  // слияние символов и фолбэк.
+  private async mapTokens(grid?: Record<string, unknown>[], scan?: TronScanAccount | null): Promise<TokenBalance[]> {
+    type GridTok = { contract?: string; balance?: string | number; decimals?: number; symbol?: string; name?: string };
+    const scanMap = new Map((scan?.trc20token_balances ?? []).map((t) => [t.tokenId, t]));
+    const out: TokenBalance[] = [];
+    for (const raw of (grid ?? []) as GridTok[]) {
+      const amount = toNum(raw.balance) / 10 ** (raw.decimals ?? 6);
+      if (!(amount > 0)) continue;
+      const contract = raw.contract ? await hexToTronBase58(raw.contract) : null;
+      const s = contract ? scanMap.get(contract) : undefined;
+      out.push({
+        symbol: raw.symbol || raw.name || s?.tokenAbbr || 'TRC20',
+        contract: contract ?? undefined,
+        amount,
+        decimals: raw.decimals ?? (s?.tokenDecimal || 6),
+      });
     }
+    if (!out.length && scan?.trc20token_balances?.length) {
+      for (const t of scan.trc20token_balances) {
+        const amount = toNum(t.balance) / 10 ** (t.tokenDecimal || 6);
+        if (amount > 0) out.push({ symbol: t.tokenAbbr || t.tokenId, contract: t.tokenId, amount, decimals: t.tokenDecimal || 6 });
+      }
+    }
+    return out.sort((a, b) => b.amount - a.amount);
+  }
+
+  async tokens(addr: string): Promise<TokenBalance[]> {
+    const acc = await fetchJson<{ data?: { trc20?: Record<string, unknown>[] }[] }>(
+      `${TG}/v1/accounts/${addr}`,
+      { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
+    ).catch(() => null);
+    let scan: TronScanAccount | null = null;
+    try {
+      scan = await fetchJson<TronScanAccount>(
+        `${TS}/api/account?address=${addr}`,
+        { provider: 'tronscan', breaker: this.ctx.breaker, timeoutMs: 6000, retries: 0 },
+      );
+    } catch { /* enrichment optional */ }
+    return this.mapTokens(acc?.data?.[0]?.trc20, scan);
   }
 
   async transactions(addr: string, page?: Page): Promise<TxPage> {
@@ -271,33 +299,108 @@ export class TronAdapter implements ChainAdapter {
   }
 
   async tx(hash: string): Promise<Tx | null> {
-    // Tronscan transaction-info is the reliable single-hash lookup (official API).
+    // v8.4 (баг: «транзакция не найдена» при живом хэше): раньше только tronscan
+    // transaction-info — из CF он часто отдаёт ошибку/обрыв, а для TRC-20-переводов
+    // (TriggerSmartContract) amount/tokenInfo там null и парсилось как 0 TRX.
+    // Теперь: TronGrid full-node gettransactionbyid (+ события для TRC-20), tronscan — фолбэк.
+    return (await this.txByGrid(hash)) ?? (await this.txByTronscan(hash));
+  }
+
+  private async txByGrid(hash: string): Promise<Tx | null> {
+    try {
+      const raw = await fetchJson<TronGridTxRaw>(
+        `${TG}/wallet/gettransactionbyid?value=${hash}`,
+        { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
+      );
+      const c = raw?.raw_data?.contract?.[0];
+      if (!raw?.txID || !c) return null;
+      const ret = raw.ret?.[0]?.contractRet;
+      const status: 'success' | 'failed' | undefined = ret === 'SUCCESS' ? 'success' : ret ? 'failed' : undefined;
+      const val = c.parameter?.value ?? {};
+      const from = await hexToTronBase58(val.owner_address ?? '');
+      if (!from) return null;
+      const ts = Math.floor((raw.block_timestamp ?? 0) / 1000);
+      if (c.type === 'TransferContract') {
+        const to = await hexToTronBase58(val.to_address ?? '');
+        if (!to) return null;
+        return { hash, chain: 'tron', ts, from, to, amount: (val.amount ?? 0) / 1e6, asset: 'TRX', fee: toNum(raw.ret?.[0]?.fee) / 1e6, direction: 'in', kind: 'tx', status };
+      }
+      // TriggerSmartContract и прочие вызовы контрактов: TRC-20 Transfer живёт в событиях.
+      const ev = await fetchJson<{ data?: { event_name?: string; contract_address?: string; result?: Record<string, string> }[]; success?: boolean }>(
+        `${TG}/v1/transactions/${hash}/events`,
+        { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
+      ).catch(() => null);
+      const transfer = (ev?.data ?? []).find((e) => e.event_name === 'Transfer' && e.result?.value);
+      if (transfer) {
+        const to = await hexToTronBase58(transfer.result?.to ?? '');
+        const meta = await this.tokenMeta(String(transfer.contract_address ?? ''));
+        return {
+          hash, chain: 'tron', ts, from, to: to ?? String(transfer.contract_address ?? ''),
+          amount: toNum(transfer.result?.value) / 10 ** (meta.decimals || 6),
+          asset: meta.symbol || 'TRC20',
+          contract: transfer.contract_address || undefined,
+          fee: toNum(raw.ret?.[0]?.fee) / 1e6,
+          direction: 'in', kind: 'token', status,
+        };
+      }
+      // вызов контракта без TRC-20-перевода (swap и т.п.) — честно показываем сам вызов
+      return { hash, chain: 'tron', ts, from, to: await hexToTronBase58(val.contract_address ?? '') ?? '', amount: 0, asset: 'TRX', fee: toNum(raw.ret?.[0]?.fee) / 1e6, direction: 'in', kind: 'tx', status };
+    } catch { return null; }
+  }
+
+  private async tokenMeta(contract: string): Promise<{ symbol?: string; decimals?: number }> {
+    // (заказчик, фикс «Сумма: 5 TRC20») каноничные стейблы — без запросов; остальное —
+    // tronscan token_trc20 (фильтр по contract=; trongrid /v1/tokens не существует — 404).
+    const known: Record<string, { symbol: string; decimals: number }> = {
+      [USDT_TRON]: { symbol: 'USDT', decimals: 6 },
+    };
+    if (known[contract]) return known[contract];
+    const r = await fetchJson<{ trc20_tokens?: { symbol?: string; decimals?: number }[] }>(
+      `${TS}/api/token_trc20?contract=${encodeURIComponent(contract)}&limit=1`,
+      { provider: 'tronscan', breaker: this.ctx.breaker, timeoutMs: 6000, retries: 0 },
+    ).catch(() => null);
+    const t = r?.trc20_tokens?.[0];
+    return t?.symbol ? { symbol: t.symbol, decimals: t.decimals ?? 6 } : {};
+  }
+
+  private async txByTronscan(hash: string): Promise<Tx | null> {
     try {
       const r = await fetchJson<Record<string, unknown>>(
         `${TS}/api/transaction-info?hash=${hash}`,
         { provider: 'tronscan', breaker: this.ctx.breaker },
       );
-      if (!r || r.hash) {
-        const tokenInfo = r.tokenInfo as { symbol?: string; tokenId?: string; decimals?: number } | undefined;
-        const amount = toNum(r.amount as number | string | undefined);
-        const from = String(r.ownerAddress ?? '');
-        const to = String(r.toAddress ?? '');
-        const isToken = !!tokenInfo;
+      if (!r || !r.hash) return null;
+      const tokenInfo = r.tokenInfo as { symbol?: string; tokenId?: string; decimals?: number } | undefined;
+      const from = String(r.ownerAddress ?? '');
+      const to = String(r.toAddress ?? '');
+      const cost = r.cost as { fee?: number; net_fee?: number; energy_fee?: number } | undefined;
+      const fee = (toNum(cost?.net_fee) + toNum(cost?.energy_fee) || toNum(cost?.fee)) / 1e6;
+      const status = String(r.contractRet ?? '') === 'SUCCESS' ? 'success' as const : r.contractRet ? 'failed' as const : undefined;
+      // TRC-20: сумма живёт в netTransferList (amountStr — сырые единицы, decimals рядом);
+      // tokenInfo/amount наверху бывают null именно для TriggerSmartContract.
+      const ntl = (Array.isArray(r.netTransferList) ? r.netTransferList : []) as { tokenType?: string; amountStr?: string; decimals?: number; symbol?: string; contractAddress?: string }[];
+      const tr20 = ntl.find((t) => t.tokenType === 'trc20' && t.amountStr);
+      if (tr20) {
         return {
-          hash,
-          chain: 'tron',
+          hash, chain: 'tron',
           ts: Math.floor(toNum(r.timestamp as number | undefined) / 1000),
-          from, to,
-          amount: isToken ? amount / 10 ** (tokenInfo?.decimals ?? 6) : amount / 1e6,
-          asset: isToken ? (tokenInfo?.symbol ?? 'TRC20') : 'TRX',
-          contract: isToken ? tokenInfo?.tokenId : undefined,
-          fee: toNum((r.cost as { fee?: number } | undefined)?.fee) / 1e6,
-          direction: 'in',
-          kind: isToken ? 'token' : 'tx',
+          from, to, amount: toNum(tr20.amountStr) / 10 ** (tr20.decimals || 6),
+          asset: tr20.symbol || 'TRC20', contract: tr20.contractAddress,
+          fee, direction: 'in', kind: 'token', status,
         };
       }
-    } catch { /* fallthrough */ }
-    return null;
+      const amount = toNum(r.amount as number | string | undefined);
+      const isToken = !!tokenInfo;
+      return {
+        hash, chain: 'tron',
+        ts: Math.floor(toNum(r.timestamp as number | undefined) / 1000),
+        from, to,
+        amount: isToken ? amount / 10 ** (tokenInfo?.decimals ?? 6) : amount / 1e6,
+        asset: isToken ? (tokenInfo?.symbol ?? 'TRC20') : 'TRX',
+        contract: isToken ? tokenInfo?.tokenId : undefined,
+        fee, direction: 'in', kind: isToken ? 'token' : 'tx', status,
+      };
+    } catch { return null; }
   }
 
   async priceUsd(): Promise<number | undefined> {

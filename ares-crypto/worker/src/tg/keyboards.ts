@@ -114,17 +114,19 @@ export function transhKb(chain: string, addr: string, explorerUrl?: string | nul
 // v8.1 (заказчик, скрин ARES GYM): меню — СОБЩЕНИЕ с инлайн-кнопками сеткой; нераспознанный
 // ввод заново открывает панель. v8.3 (заказчик 23.12): сегменты ПРОВЕРКИ/ОТЧЁТЫ/СЕРВИС,
 // под ними раскиданы ВСЕ /команды — управление полноценно через меню.
-export const MENU_VERSION = 'v8.3';
+// v8.4 (заказчик 23.12): кнопки «Мониторинг» и «AI» убраны из панели (/watch и /ai
+// остаются командами); промпты кнопок запоминают выбранную команду для следующего ввода.
+export const MENU_VERSION = 'v8.4';
 
 export function menuMessage(): string {
   return [
     `⚔️ <b>ARES CRYPTO — МЕНЮ</b>`,
     ``,
-    `<b>🔍 Проверки</b> — кошелёк, хэш транзакции, AML-досье, расследование, сравнение, мультичейн.`,
-    `<b>📊 Отчёты и потоки</b> — транзакции + PDF, полный отчёт PDF, AI-вердикт, TON OSINT, TON-поиск, P2P-карта.`,
-    `<b>⚙️ Сервис</b> — история, мониторинг, жалоба на скам, квоты, настройки, помощь.`,
+    `<b>🔍 Проверки</b> — кошелёк, баланс всех монет, хэш транзакции, AML-досье, расследование, сравнение, мультичейн.`,
+    `<b>📊 Отчёты и потоки</b> — транзакции + PDF, полный отчёт PDF, TON OSINT, TON-поиск, P2P-карта.`,
+    `<b>⚙️ Сервис</b> — история, мой список мониторинга, жалоба на скам, квоты, настройки, помощь.`,
     ``,
-    `Пришли боту любой символ — меню откроется снова. Адрес — сразу сделаю отчёт.`,
+    `Кнопка с «пришли адрес…» запоминает выбор — следующий ввод пойдёт в неё. Адрес без кнопок — сразу отчёт.`,
     ``,
     `<i>ARES CRYPTO · меню ${MENU_VERSION}</i>`,
   ].join('\n');
@@ -135,46 +137,52 @@ export function menuPanel(miniappUrl?: string, isAdmin = false): InlineKeyboardM
     // ПРОВЕРКИ
     [
       { text: '🔍 Кошелёк', callback_data: 'm-check' },
+      { text: '💰 Баланс', callback_data: 'm-bal' },
+    ],
+    [
       { text: '🧾 Хэш tx', callback_data: 'm-hash' },
-    ],
-    [
       { text: '🛡 AML-досье', callback_data: 'm-aml' },
-      { text: '🕵️ Расследование', callback_data: 'm-trace' },
     ],
     [
+      { text: '🕵️ Расследование', callback_data: 'm-trace' },
       { text: '⚖️ Сравнение', callback_data: 'm-cmp' },
-      { text: '🧩 Мультичейн', callback_data: 'm-multi' },
     ],
+    [{ text: '🧩 Мультичейн', callback_data: 'm-multi' }],
     // ОТЧЁТЫ И ПОТОКИ
     [
       { text: '🧭 Транзакции', callback_data: 'm-tx' },
       { text: '📄 Полный отчёт (PDF)', callback_data: 'm-fullpdf' },
     ],
     [
-      { text: '🤖 AI-вердикт', callback_data: 'm-ai' },
       { text: '📨 TON OSINT', callback_data: 'm-ton' },
-    ],
-    [
       { text: '🔎 TON-поиск', callback_data: 'm-tonsearch' },
-      { text: '🗺 P2P-карта', callback_data: 'm-p2p' },
+      { text: '🗺 P2P', callback_data: 'm-p2p' },
     ],
     // СЕРВИС
     [
       { text: '📜 История', callback_data: 'm-hist' },
-      { text: '🔔 Мониторинг', callback_data: 'm-watch' },
-    ],
-    [
-      { text: '🚨 Жалоба на скам', callback_data: 'm-report' },
       { text: '🔔 Мой список', callback_data: 'm-watchlist' },
     ],
     [
+      { text: '🚨 Жалоба на скам', callback_data: 'm-report' },
       { text: '📊 Квоты', callback_data: 'm-quota' },
-      { text: '⚙️ Настройки', callback_data: 'm-set' },
     ],
-    [{ text: '❓ Помощь', callback_data: 'm-help' }],
+    [
+      { text: '⚙️ Настройки', callback_data: 'm-set' },
+      { text: '❓ Помощь', callback_data: 'm-help' },
+    ],
   ];
   if (isAdmin) rows.push([{ text: '🛡 Владелец', callback_data: 'm-admin' }]);
   const appUrl = miniAppUrl(miniappUrl);
   if (appUrl) rows.push([{ text: '🌐 ОТКРЫТЬ ARES CRYPTO', web_app: { url: appUrl } }]);
   return { inline_keyboard: rows };
+}
+
+// v8.4 (заказчик): под сообщением полного баланса — «Обновить» в один тап (следить
+// за пополнением) и переход к полному отчёту.
+export function balanceKb(): InlineKeyboardMarkup {
+  return { inline_keyboard: [[
+    { text: '🔄 Обновить баланс', callback_data: 'bal-ref' },
+    { text: '🔍 Полный отчёт', callback_data: 'bal-check' },
+  ]] };
 }

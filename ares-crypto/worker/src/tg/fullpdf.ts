@@ -164,8 +164,8 @@ export async function buildFullReportPdf(rep: WalletReport): Promise<Uint8Array>
     drawRight(page, `${v.toFixed(v < 10 ? 2 : 0).replace('.', ',')}%`, A4_W - MARGIN, y, 8, sans, C_WHITE);
     y += 17;
   };
-  const tableRow = (cols: string[], widths: number[], colors?: Col[], size = 7.5): void => {
-    const wrappedCols = cols.map((c, i) => wrap(c || '—', sans, size, contentW * widths[i] - 4));
+  const tableRow = (cols: string[], widths: number[], colors?: Col[], size = 7.5, fonts?: (PDFFont | undefined)[]): void => {
+    const wrappedCols = cols.map((c, i) => wrap(c || '—', fonts?.[i] ?? sans, size, contentW * widths[i] - 4));
     const rowLines = Math.max(1, ...wrappedCols.map((w) => w.length));
     ensureSpace(rowLines * size * 1.35 + 4);
     const rowTop = y;
@@ -173,7 +173,7 @@ export async function buildFullReportPdf(rep: WalletReport): Promise<Uint8Array>
     wrappedCols.forEach((lines, i) => {
       let ly = rowTop;
       for (const line of lines) {
-        draw(page, line, x + 2, ly, size, sans, colors?.[i] ?? C_WHITE);
+        draw(page, line, x + 2, ly, size, fonts?.[i] ?? sans, colors?.[i] ?? C_WHITE);
         ly += size * 1.35;
       }
       x += contentW * widths[i];
@@ -358,6 +358,30 @@ export async function buildFullReportPdf(rep: WalletReport): Promise<Uint8Array>
     if (tg.otherNft.length) textBlock(`NFT: ${tg.otherNft.slice(0, 5).map((n) => n.name).join(', ')}`, 8, C_MUTED, 2);
     if (tg.note) textBlock(tg.note, 7.5, C_MUTED, 2);
     y += 2;
+  }
+
+  // ---------- РЕЕСТР ОПЕРАЦИЙ (заказчик 23.12: «в полном отчёте должны быть транзакции») ----------
+  if (cr.txs.length) {
+    const reg = [...cr.txs].sort((a, b) => b.ts - a.ts).slice(0, 40);
+    section(`Реестр операций · последние ${reg.length} из выборки`);
+    const widths = [0.15, 0.24, 0.45, 0.16];
+    tableHead(['ДАТА (UTC)', 'СУММА', 'КОНТРАГЕНТ (ПОЛНЫЙ АДРЕС)', 'TXID'], widths);
+    for (const t of reg) {
+      const isIn = t.direction === 'in';
+      const isOut = t.direction === 'out';
+      const arrow = isIn ? '▼' : isOut ? '▲' : '↺';
+      const dirCol = isIn ? C_OK : isOut ? C_BAD : C_MUTED;
+      const cp = isIn ? t.from : isOut ? t.to : 'self';
+      tableRow(
+        [fmtDate(t.ts).slice(0, 16), `${arrow} ${isIn ? '+' : isOut ? '−' : ''}${fmtToken(t.amount)} ${t.asset}`, cp || '—', short(t.hash, 12, 8)],
+        widths,
+        [C_MUTED, dirCol, C_WHITE, C_INFO],
+        7.5,
+        [mono, mono, mono, mono], // v8.4: дата моноширинным — не подрезается в колонке 0.15
+      );
+    }
+    y += 2;
+    textBlock(`Показаны операции из выборки отчёта (${cr.txs.length} шт.). Полная выгрузка всего адреса с кликабельными TxID — кнопкой «Транзакции (PDF)» в чате.`, 7.5, C_MUTED, 2);
   }
 
   // ---------- МЕТОДОЛОГИЯ ----------

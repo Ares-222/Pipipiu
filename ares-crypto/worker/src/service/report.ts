@@ -234,7 +234,8 @@ export async function buildTxCard(
   tx.labelTo = l2;
   return {
     chain, hash,
-    status: tx.amount > 0 ? 'success' : 'unknown',
+    // v8.4: контрактный статус из full-node (contractRet) — не «unknown» для нулевых сумм
+    status: tx.status ?? (tx.amount > 0 ? 'success' : 'unknown'),
     ts: tx.ts,
     from: tx.from, to: tx.to,
     amount: tx.amount, asset: tx.asset,

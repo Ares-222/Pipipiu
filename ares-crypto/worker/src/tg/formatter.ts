@@ -58,14 +58,16 @@ function renderChain(cr: ChainReport, rep: WalletReport): string {
   out.push(`\n━━ <b>${esc(info.name)}</b> ━━`);
   out.push(`<code>${esc(a.addr)}</code>`);
   out.push(`💰 Баланс: <b>${fmtAmount(a.balanceNative)} ${info.native}</b>`);
+  // v8.4 (заказчик): ссылка на эксплорер прямо в отчёте
+  out.push(`🔗 <a href="${esc(info.explorerAddr(a.addr))}">${cr.chain === 'tron' ? 'Открыть в Tronscan' : 'Открыть в эксплорере'}</a>`);
 
-  // tokens (top 6)
-  const toks = a.tokens.slice(0, 6);
+  // tokens (top 10 — v8.4: полный баланс всех монет, не только нативная)
+  const toks = a.tokens.slice(0, 10);
   if (toks.length) {
     const lines = toks.map((t) => `  · ${esc(t.symbol)}: ${fmtAmount(t.amount)}`);
-    out.push(`🪙 Токены:\n${lines.join('\n')}`);
+    out.push(`🪙 Токены (${a.tokens.length}):\n${lines.join('\n')}`);
   }
-  if (a.tokens.length > 6) out.push(`  … и ещё ${a.tokens.length - 6}`);
+  if (a.tokens.length > 10) out.push(`  … и ещё ${a.tokens.length - 10}`);
 
   const k = cr.kpi;
   if (k) {
@@ -194,8 +196,9 @@ export function renderTxCard(card: TxCard): string {
   out.push(`🧾 <b>ТРАНЗАКЦИЯ · ${esc(info.name)}</b>`);
   out.push(`<code>${esc(card.hash)}</code>`);
   out.push(`Время: ${card.ts ? fmtDateTime(card.ts) : '—'} · статус: ${card.status === 'success' ? '✅ успешно' : card.status}`);
-  out.push(`От кого: <code>${esc(shortAddr(card.from, 10, 8))}</code>${card.labelFrom ? ` — 🏷 ${esc(card.labelFrom.name)}` : ''}`);
-  out.push(`Кому: <code>${esc(shortAddr(card.to, 10, 8))}</code>${card.labelTo ? ` — 🏷 ${esc(card.labelTo.name)}` : ''}`);
+  // v8.4: полные адреса (как в PDF и балансе) — можно копировать без клика
+  out.push(`От кого: <code>${esc(card.from)}</code>${card.labelFrom ? ` — 🏷 ${esc(card.labelFrom.name)}` : ''}`);
+  out.push(`Кому: <code>${esc(card.to)}</code>${card.labelTo ? ` — 🏷 ${esc(card.labelTo.name)}` : ''}`);
   out.push(`Сумма: <b>${fmtAmount(card.amount)} ${esc(card.asset)}</b>`);
   out.push(`Комиссия: ${fmtAmount(card.fee)} ${esc(card.feeAsset)}`);
   if (card.memo) out.push(`Memo: «${esc(card.memo)}»`);

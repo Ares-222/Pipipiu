@@ -63,3 +63,21 @@ export function quotaText(kind: QuotaKind, left: number, resetLocal: string): st
   const names: Record<QuotaKind, string> = { quick: 'быстрых отчётов', deep: 'расследований', aml: 'AML-проверок' };
   return `Дневной лимит ${names[kind]} исчерпан. Осталось: 0. Обновится ${resetLocal} (UTC). Бесплатные квоты — защита лимитов провайдеров, не жадность.`;
 }
+
+// v8.4: pending-команда меню. Промпт кнопки («Пришли адрес — покажу транзакции…»)
+// запоминается, и следующий свободный ввод уходит в выбранную команду, а не в
+// быстрый отчёт (баг «нажал транзакции — вышел анализ»). TTL 10 минут, хранится
+// в settingsJson пользователя (без миграций).
+const PENDING_TTL_SEC = 600;
+
+export async function setPendingCmd(ctx: AppCtx, chatId: number, cmd: string): Promise<void> {
+  await updateSettings(ctx, chatId, { pendingCmd: cmd, pendingTs: ctx.now() });
+}
+
+export async function takePendingCmd(ctx: AppCtx, chatId: number): Promise<string | null> {
+  const u = await getUser(ctx, chatId);
+  const s = JSON.parse(u.settingsJson ?? '{}') as { pendingCmd?: string | null; pendingTs?: number | null };
+  if (s.pendingCmd || s.pendingTs) await updateSettings(ctx, chatId, { pendingCmd: null, pendingTs: null });
+  if (!s.pendingCmd || !s.pendingTs || ctx.now() - s.pendingTs > PENDING_TTL_SEC) return null;
+  return s.pendingCmd;
+}

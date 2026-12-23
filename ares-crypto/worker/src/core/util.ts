@@ -47,10 +47,15 @@ export async function sha256bytes(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(d);
 }
 
-// TRON: hex like "41..." -> base58 with 25-byte structure and double-sha256 checksum.
+// TRON: hex → base58 (41-префикс, 21 байт, double-sha256 чексумма). Входы: '41…'
+// (42 hex — trongrid full-node), '0x…'/'…' (40 hex — события trongrid, EVM-стиль),
+// полный hex 50 с чексуммой. Фикс v8.4: старый regex {50} не пропускал ни один реальный
+// формат — нативные TRX-переводы выпадали из выборки (fetchNative терял все строки).
 export async function hexToTronBase58(hex: string): Promise<string | null> {
-  const h = hex.toLowerCase().replace(/^0x/, '');
-  if (!/^[0-9a-f]{50}$/.test(h)) return null;
+  let h = hex.toLowerCase().replace(/^0x/, '');
+  if (h.length === 50) h = h.slice(0, 42); // полный hex с чексуммой — чексумму отрезаем
+  if (h.length === 42 && h.startsWith('41')) h = h.slice(2);
+  if (!/^[0-9a-f]{40}$/.test(h)) return null;
   const raw = new Uint8Array(21);
   raw[0] = 0x41;
   for (let i = 0; i < 20; i++) raw[i + 1] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
