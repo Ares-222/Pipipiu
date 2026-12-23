@@ -7,7 +7,9 @@ import { BotApi } from './bot.ts';
 import { buildWalletReport, buildTxCard } from '../service/report.ts';
 import { renderReport, renderTxCard, renderTraceProgress, renderTraceResult, esc, renderAml } from './formatter.ts';
 import type { WalletReport } from '../core/types.ts';
-import { reportKb, txKb, startKb, historyKb, p2pKb, watchAlertKb } from './keyboards.ts';
+import { reportKb, txKb, historyKb, p2pKb, watchAlertKb, transhKb, menuPanel, menuMessage } from './keyboards.ts';
+import { buildTxHistoryPdf, explorerTxUrl, CHAIN_NAMES } from './txpdf.ts';
+import type { ChainId } from '../core/types.ts';
 import { resolveInput, suggestFixes } from '../core/detect.ts';
 import { runTrace } from '../engine/tracer.ts';
 import { monitorCycle, addWatch } from '../engine/monitor.ts';
@@ -77,16 +79,8 @@ async function handleCommand(deps: RouterDeps, cmd: string, args: string, chatId
 
   switch (cmd) {
     case 'start': {
-      await api.sendMessage(chatId, [
-        `🎯 <b>Ares Crypto-Analytics</b>`,
-        ``,
-        `Персональный OSINT-инструмент по криптокошелькам.`,
-        `1️⃣ Пришли <b>адрес</b> (TRON/TON/ETH/BTC/Solana), хэш транзакции, <b>@username</b> или <b>.ton</b>-домен — сеть определю сам.`,
-        `2️⃣ Получишь быстрый отчёт: риски, профиль поведения, куда утекают деньги.`,
-        `3️⃣ Кнопки под отчётом: расследование по графу, AML-детали, мониторинг «каждые 5 минут».`,
-        ``,
-        `<i>${DISCLAIMER}</i>`,
-      ].join('\n'), startKb(ctx.cfg.miniappUrl));
+      // v8.1 (заказчик, скрин ARES GYM): /start = меню-сообщение с панелью кнопок.
+      await api.sendMessage(chatId, menuMessage(), menuPanel(ctx.cfg.miniappUrl, isAdmin));
       return;
     }
     case 'help': {
@@ -95,6 +89,8 @@ async function handleCommand(deps: RouterDeps, cmd: string, args: string, chatId
         `/check &lt;адрес&gt; — быстрый отчёт (или просто пришли адрес)`,
         `/trace &lt;адрес&gt; — расследование: граф потоков, «куда утекло», распутывание миксеров`,
         `/tx &lt;hash&gt; — разбор транзакции + переход к кошелькам`,
+        `/transh &lt;адрес&gt; — последние 30 транзакций + кнопка «📄 Все транзакции (PDF в чат)»`,
+        `/menu — закрепить кнопки меню (замена команд)`,
         `/aml &lt;адрес&gt; — AML-скоринг с разбивкой · полное AML/KYT-досье PDF: кнопка «🛡 AML-отчёт (PDF в чат)» под отчётом`,
         `/ai &lt;адрес&gt; — AI-комментарий к отчёту (OpenRouter, модель бесплатная)`,
         `/profile &lt;адрес&gt; — поведенческий профиль целиком`,
@@ -125,6 +121,17 @@ async function handleCommand(deps: RouterDeps, cmd: string, args: string, chatId
     case 'tx': {
       if (!args) { await api.sendMessage(chatId, 'Пришли хэш: <code>/tx 0xabc…</code>'); return; }
       await txCmd(deps, chatId, args);
+      return;
+    }
+    // v8 (заказчик 23.12): последние 30 транзакций кошелька + PDF-выгрузка по кнопке.
+    case 'transh':
+    case 'txs': {
+      if (!args) { await api.sendMessage(chatId, 'Пришли адрес: <code>/transh TR7NHq…</code> — покажу последние 30 транзакций.'); return; }
+      await transhCmd(deps, chatId, args);
+      return;
+    }
+    case 'menu': {
+      await api.sendMessage(chatId, menuMessage(), menuPanel(ctx.cfg.miniappUrl, isAdmin));
       return;
     }
     case 'aml': {
@@ -375,6 +382,47 @@ async function txCmd(deps: RouterDeps, chatId: number, hash: string): Promise<vo
     }
   }
   await api.sendMessage(chatId, 'Транзакция не найдена ни в одном источнике (ETH/TRON/TON). Проверь хэш или укажи сеть вручную позже.');
+}
+
+// v8 (заказчик 23.12): /transh <адрес> — последние 30 транзакций списком + инлайн-кнопка
+// «📄 Все транзакции (PDF в чат)» (callback txpdf) и ссылка на эксплорер для TRON/ETH/TON/BTC/SOL.
+const fmtNum = (v: number) => v.toLocaleString('ru-RU', { maximumFractionDigits: 6 });
+const shortCp = (a: string) => (a.length > 14 ? `${a.slice(0, 10)}…${a.slice(-4)}` : a);
+
+async function transhCmd(deps: RouterDeps, chatId: number, input: string): Promise<void> {
+  const { ctx, api, registry } = deps;
+  const q = await checkQuota(ctx, chatId, 'quick');
+  if (!q.ok) { await api.sendMessage(chatId, quotaText('quick', q.left, q.resetLocal)); return; }
+  const resolved = await resolveInput(input, registry, 3000);
+  const chain = resolved.candidates[0]?.chains[0] as ChainId | undefined;
+  const addr = resolved.clean ?? '';
+  if (!chain || !addr) { await api.sendMessage(chatId, 'Не распознал адрес кошелька. Пример: <code>/transh TR7NHq…</code>'); return; }
+  const adapter = registry.get(chain);
+  if (!adapter) { await api.sendMessage(chatId, `Сеть ${esc(chain)} пока без поддержки истории.`); return; }
+  const page = await adapter.transactions(addr, { limit: 40 });
+  const txs = [...page.txs].sort((a, b) => b.ts - a.ts).slice(0, 30);
+  await incQuota(ctx, chatId, 'quick');
+  await ctx.db.addCheck({ chatId, input: addr, chain, verdict: 'tx-history', summaryJson: JSON.stringify({ from: 'transh' }), createdTs: ctx.now() }).catch(() => { /* история не критична */ });
+  if (!txs.length) {
+    await api.sendMessage(chatId, [
+      `🧭 По адресу <code>${esc(addr)}</code> (${esc(CHAIN_NAMES[chain] ?? chain)}) транзакций не найдено.`,
+      `<i>Либо кошелёк пуст и неактивен, либо источники данных отдают пустую страницу — повтори позже.</i>`,
+    ].join('\n'), transhKb(chain, addr, null));
+    return;
+  }
+  const lines = [`🧭 <b>ПОСЛЕДНИЕ ТРАНЗАКЦИИ · ${esc((CHAIN_NAMES[chain] ?? chain).toUpperCase())}</b>`, `<code>${esc(addr)}</code>`, ``];
+  for (let i = 0; i < txs.length; i++) {
+    const t = txs[i];
+    const dt = new Date(t.ts * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+    const arrow = t.direction === 'in' ? '▼ +' : t.direction === 'out' ? '▲ −' : '↺';
+    const cp = t.direction === 'in' ? (t.labelFrom?.name ?? t.from) : (t.labelTo?.name ?? t.to);
+    const dirWord = t.direction === 'in' ? 'от' : t.direction === 'out' ? '→' : '·';
+    const link = t.hash && explorerTxUrl(t.chain, t.hash) ? `<a href="${explorerTxUrl(t.chain, t.hash)}">🔗</a>` : '';
+    lines.push(`#${i + 1} ${dt} ${arrow}<b>${fmtNum(t.amount)}</b> ${esc(t.asset)} ${dirWord} ${esc(shortCp(cp))} ${link}`);
+  }
+  lines.push('', `<i>Показаны последние ${txs.length} операций по адресу. Кнопка ниже — выгрузка всей истории в PDF (до 500 операций) с ссылками на эксплорер. Все времена UTC.</i>`);
+  const lastUrl = txs[0]?.hash ? explorerTxUrl(chain, txs[0].hash) : null;
+  await api.sendMessage(chatId, lines.join('\n'), transhKb(chain, addr, lastUrl));
 }
 
 async function tonCmd(deps: RouterDeps, chatId: number, arg: string): Promise<void> {
@@ -653,6 +701,27 @@ async function handleCallback(deps: RouterDeps, data: string, chatId: number, cb
   const { ctx, api } = deps;
   await deps.api.answerCallback(cbId).catch(() => { /* ignore */ });
   const [act, chain, arg] = data.split(':');
+  // v8.1: кнопки меню-панели (стиль ARES GYM). Ввод-нуждающиеся → промпт, остальные — сразу.
+  if (act.startsWith('m-')) {
+    const prompt = (msg: string) => api.sendMessage(chatId, msg);
+    switch (act) {
+      case 'm-check': await prompt('🔍 Пришли адрес одним сообщением (TRON/TON/ETH/BTC/Solana) — сделаю быстрый отчёт с рисками и кнопками.'); return;
+      case 'm-tx': await prompt('🧭 Пришли адрес — покажу последние 30 транзакций и кнопку «📄 Все транзакции (PDF в чат)».'); return;
+      case 'm-trace': await prompt('🕵️ Пришли адрес — запущу расследование: граф потоков, «куда утекло», распутывание миксеров.'); return;
+      case 'm-aml': await prompt('🛡 Пришли адрес — соберу AML/KYT-досье с разбивкой источников риска.'); return;
+      case 'm-watch': await prompt('🔔 Пришли адрес — поставлю на мониторинг каждые 5 минут с пушами о движениях.'); return;
+      case 'm-hist': await handleCommand(deps, 'history', '', chatId); return;
+      case 'm-quota': await handleCommand(deps, 'quota', '', chatId); return;
+      case 'm-set': await handleCommand(deps, 'settings', '', chatId); return;
+      case 'm-help': await handleCommand(deps, 'help', '', chatId); return;
+      case 'm-admin': {
+        if (!ctx.isOwner(chatId)) { await prompt('🛡 Раздел только для владельца.'); return; }
+        await adminCmd(deps, chatId, 'stats');
+        return;
+      }
+      default: await prompt('Неизвестное действие меню.'); return;
+    }
+  }
   switch (act) {
     case 'cp': {
       await quickCheck(deps, chatId, arg ?? '');
@@ -695,6 +764,27 @@ async function handleCallback(deps: RouterDeps, data: string, chatId: number, cb
       } else await api.sendMessage(chatId, 'Адрес не найден в твоём списке.');
       return;
     }
+    case 'txpdf': {
+      // v8: кнопка «📄 Все транзакции (PDF в чат)» под выдачей /transh. Квота — deep
+      // (пагинация до 500 операций = несколько запросов к провайдерам).
+      const q = await checkQuota(ctx, chatId, 'deep');
+      if (!q.ok) { await api.sendMessage(chatId, quotaText('deep', q.left, q.resetLocal)); return; }
+      const adapter = deps.registry.get(chain as ChainId);
+      if (!adapter || !arg) { await api.sendMessage(chatId, 'Не распознал адрес для выгрузки.'); return; }
+      await api.sendMessage(chatId, '📄 Собираю полную историю в PDF (до 500 последних операций)…');
+      try {
+        const r = await deps.registry.transactionsAll(chain as ChainId, arg, 500);
+        if (!r.txs.length) { await api.sendMessage(chatId, 'Транзакций по этому адресу не найдено.'); return; }
+        await incQuota(ctx, chatId, 'deep');
+        const pdf = await buildTxHistoryPdf(r.txs, { addr: arg, chain, deep: r.deep, cap: r.txs.length >= 500 ? 500 : undefined });
+        const fname = `tx-${chain}-${arg.slice(0, 7)}-${new Date().toISOString().slice(0, 10)}.pdf`;
+        const capNote = r.deep ? '' : ` Сеть ${esc(CHAIN_NAMES[chain] ?? chain)} отдаёт историю одной страницей.`;
+        await api.sendDocument(chatId, pdf, fname, `Все транзакции: ${r.txs.length} шт · ${CHAIN_NAMES[chain] ?? chain}${capNote}. Клик по txid открывает эксплорер.`);
+      } catch (e) {
+        await api.sendMessage(chatId, friendlyError(e));
+      }
+      return;
+    }
     case 'canceltrace': {
       await api.sendMessage(chatId, '🛑 Расследование отменено (частичный результат выше).');
       return;
@@ -706,6 +796,8 @@ async function handleCallback(deps: RouterDeps, data: string, chatId: number, cb
 
 // ---------- free text ----------
 
+// v8.1 (стиль ARES GYM): «пришли боту любой символ — меню откроется снова» — кнопки панели
+// шлют callback m-*, нераспознанный ввод заново открывает меню-сообщение.
 async function freeText(deps: RouterDeps, chatId: number, text: string): Promise<void> {
   const { ctx } = deps;
   const resolved = await resolveInput(text, deps.registry, 3000);
@@ -723,13 +815,12 @@ async function freeText(deps: RouterDeps, chatId: number, text: string): Promise
   }
   const fixes = suggestFixes(text);
   await deps.api.sendMessage(chatId, [
-    '🤔 Не понял ввод.',
-    `Формат: адрес (TRON/TON/ETH/BTC/SOL), хэш транзакции, @username или .ton-домен.`,
+    '🤔 Не понял ввод. Адрес или хэш пришли отдельно — а меню вот, пользуйся:',
     ``,
     ...fixes.map((f) => `· ${esc(f)}`),
     ``,
     `Пример: <code>TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t</code>`,
-  ].join('\n'));
+  ].join('\n'), menuPanel(ctx.cfg.miniappUrl, ctx.isOwner(chatId)));
 }
 
 // PDF text fallback (K7: full client-side PDF lives in Mini App; here — honest text doc)

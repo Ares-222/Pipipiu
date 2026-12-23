@@ -96,3 +96,57 @@ export function historyKb(items: { input: string; chain?: string; verdict?: stri
     ]),
   };
 }
+
+// v8 (заказчик 23.12): под выдачей /transh — кнопка полной выгрузки в PDF + эксплорер.
+export function transhKb(chain: string, addr: string, explorerUrl?: string | null): InlineKeyboardMarkup {
+  const rows: InlineKeyboardMarkup['inline_keyboard'] = [
+    [{ text: '📄 Все транзакции (PDF в чат)', callback_data: `txpdf:${chain}:${addr}` }],
+  ];
+  if (explorerUrl) rows.push([{ text: '🌐 Последние в эксплорере', url: explorerUrl }]);
+  rows.push([{ text: '📊 Полный отчёт', callback_data: `cp:${chain}:${addr}` }]);
+  return { inline_keyboard: rows };
+}
+
+// v8.1 (заказчик, скрин ARES GYM): меню — СОБЩЕНИЕ с инлайн-кнопками сеткой, а не
+// reply-клавиатура. «Пришли боту любой символ — меню откроется снова» — так и делаем:
+// нераспознанный ввод заново открывает панель.
+export const MENU_VERSION = 'v8.0';
+
+export function menuMessage(): string {
+  return [
+    `⚔️ <b>ARES CRYPTO — МЕНЮ</b>`,
+    ``,
+    `Всё управление — кнопками ниже. Полные досье, PDF-отчёты и граф потоков — в мини-аппе.`,
+    `Пришли боту любой символ — меню откроется снова. Адрес — сразу сделаю отчёт.`,
+    ``,
+    `<i>ARES CRYPTO · меню ${MENU_VERSION}</i>`,
+  ].join('\n');
+}
+
+export function menuPanel(miniappUrl?: string, isAdmin = false): InlineKeyboardMarkup {
+  const rows: InlineKeyboardMarkup['inline_keyboard'] = [
+    [
+      { text: '🔍 Проверить кошелёк', callback_data: 'm-check' },
+      { text: '🧭 Транзакции', callback_data: 'm-tx' },
+    ],
+    [
+      { text: '🕵️ Расследование', callback_data: 'm-trace' },
+      { text: '🛡 AML-отчёт', callback_data: 'm-aml' },
+    ],
+  ];
+  const appUrl = miniAppUrl(miniappUrl);
+  if (appUrl) rows.push([{ text: '🌐 ОТКРЫТЬ ARES CRYPTO', web_app: { url: appUrl } }]);
+  rows.push(
+    [
+      { text: '📜 История', callback_data: 'm-hist' },
+      { text: '🔔 Мониторинг', callback_data: 'm-watch' },
+    ],
+    [
+      { text: '📊 Квоты', callback_data: 'm-quota' },
+      { text: '⚙️ Настройки', callback_data: 'm-set' },
+    ],
+    [{ text: '❓ Помощь', callback_data: 'm-help' }],
+  );
+  if (isAdmin) rows.push([{ text: '🛡 Владелец', callback_data: 'm-admin' }]);
+  return { inline_keyboard: rows };
+}

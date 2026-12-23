@@ -131,6 +131,9 @@ export interface ChainAdapter {
   detect(addr: string): boolean;
   account(addr: string): Promise<Account>;
   transactions(addr: string, page?: Page): Promise<TxPage>;
+  // v8: полная история для PDF-выгрузки (/transh). Реализуется адаптерами с курсорной
+  // пагинацией (tron — fingerprint TronGrid); если нет — берётся одна страница.
+  transactionsDeep?(addr: string, cap?: number): Promise<Tx[]>;
   tx(hash: string): Promise<Tx | null>;
   tokens(addr: string): Promise<TokenBalance[]>;
   nfts?(addr: string): Promise<Nft[]>;

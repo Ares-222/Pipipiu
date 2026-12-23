@@ -3,7 +3,7 @@
 
 import { fetchJson } from '../core/http.ts';
 import type { AppCtx } from '../core/ctx.ts';
-import type { TgUpdate, InlineKeyboardMarkup } from './bot-types.ts';
+import type { TgUpdate, InlineKeyboardMarkup, ReplyKeyboardMarkup } from './bot-types.ts';
 
 const API = 'https://api.telegram.org';
 
@@ -44,7 +44,7 @@ export class BotApi {
     return r ?? [];
   }
 
-  async sendMessage(chatId: number, html: string, keyboard?: InlineKeyboardMarkup): Promise<number | undefined> {
+  async sendMessage(chatId: number, html: string, keyboard?: InlineKeyboardMarkup | ReplyKeyboardMarkup): Promise<number | undefined> {
     // Split into 4096-char parts (spec §14)
     const parts = splitMessage(html);
     let lastId: number | undefined;

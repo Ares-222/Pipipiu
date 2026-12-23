@@ -621,3 +621,12 @@
   в download/ARES_Расследование_4_TK2x_цепочки.pdf) + 2 сообщения в ТГ (id 334/335) + документ.
 - Инфраструктурные заметки: initData-скрипт — легитимный доступ к своему API для автоматизации;
   z-ai web_search не индексирует сырые TRON-адреса; Tronscan API v2 требует ключ с 30.11.
+
+## 23.12 — v8.0: /transh (30 транзакций + PDF «все транзакции»), меню-панель в стиле ARES GYM
+- /transh <адрес> (+алиас /txs): последние 30 операций списком (дата UTC, ▼/▲ сумма/токен, контрагент с меткой, 🔗-ссылка) + инлайн-кнопка «📄 Все транзакции (PDF в чат)» (callback txpdf) + эксплорер. Квота quick.
+- PDF-выгрузка (worker/src/tg/txpdf.ts): pdf-lib + @pdf-lib/fontkit, кириллица через DejaVu-сабсеты (pyftsubset, 70/74/49 КБ, wrangler rules Data *.ttf). Таблица вручную: №, время, направление, сумма/токен, контрагент, txid — 500 link-аннотаций Tronscan/etherscan/mempool/tonviewer. Шапка: период, вход/исход, суммы по топ-4 активам. Лимит 500 операций (честная пометка о капе). Локальный прогон: 500 tx за 3.1 с, 125 КБ, 9 стр., pdf-рендер и аннотации проверены.
+- Adapter API: optional transactionsDeep(addr, cap) — tron: fingerprint-пагинация TronGrid обоих потоков (native+TRC20, до 500, cap*2 raw, 8 раундов); registry.transactionsAll(); остальные сети — одна страница (честная пометка в PDF).
+- Меню v8.1 (заказчик прислал скрин ARES GYM): панель — СОБЩЕНИЕ с инлайн-кнопками сеткой («⚔️ ARES CRYPTO — МЕНЮ», «пришли любой символ — меню откроется снова»), /start и /menu открывают панель, нераспознанный ввод → подсказка + панель. Кнопки m-check/m-tx/m-trace/m-aml/m-hist/m-watch/m-quota/m-set/m-help/m-admin (ввод-нуждающие → промпт, прямые → команда). Reply-клавиатура menuKb удалена (заменена панелью). Кнопка «🌐 ОТКРЫТЬ ARES CRYPTO» — web_app с cache-buster.
+- setMyCommands (10 команд, ru) + setChatMenuButton commands — установлены на живом боте, переживают деплой.
+- Локальная верификация wrangler dev + /tg-webhook (craft-апдейты от ADMIN_ID): /menu, /transh (1.8 с), txpdf callback (5.9 с — полный путь до sendDocument), m-* колбэки, unknown-текст → панель. Логи чистые.
+- БЛОКЕР: прод-деплой невозможен — CLOUDFLARE_API_TOKEN (ut_gh5JEwf…, передан 19.11) истёк: wrangler deploy → 9109 Invalid access token; все 6 исторических .env содержат один и тот же токен. Нужен свежий токен; до тех пор код закоммичен/запушен, деплой-пакет ares-crypto-v8-deploy.zip в download/: распаковать, npm install, npx wrangler deploy из worker/. Прод остаётся на прежней версии.

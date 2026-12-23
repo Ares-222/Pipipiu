@@ -38,4 +38,15 @@ export interface InlineKeyboardButton {
 
 export interface InlineKeyboardMarkup { inline_keyboard: InlineKeyboardButton[][]; }
 
+// v8: постоянная reply-клавиатура меню (кнопки вместо /команд).
+export interface KeyboardButton { text: string; web_app?: { url: string }; }
+
+export interface ReplyKeyboardMarkup {
+  keyboard: KeyboardButton[][];
+  is_persistent?: boolean;
+  resize_keyboard?: boolean;
+  input_field_placeholder?: string;
+  selective?: boolean;
+}
+
 export interface TgApiResult<T> { ok: boolean; result?: T; error_code?: number; description?: string; }

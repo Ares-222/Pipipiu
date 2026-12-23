@@ -81,6 +81,16 @@ export class AdapterRegistry implements ProbeRegistry {
     return a.transactions(addr, page);
   }
 
+  // v8: полная история для PDF-выгрузки (/transh → «все транзакции»). tron — fingerprint
+  // пагинация (transactionsDeep); остальные сети — одна страница адаптера (до 200).
+  async transactionsAll(chain: ChainId, addr: string, cap = 500): Promise<{ txs: import('../core/types.ts').Tx[]; deep: boolean }> {
+    const a = this.map.get(chain);
+    if (!a) return { txs: [], deep: false };
+    if (a.transactionsDeep) return { txs: await a.transactionsDeep(addr, cap), deep: true };
+    const p = await a.transactions(addr, { limit: 200 });
+    return { txs: p.txs, deep: false };
+  }
+
   async tx(chain: ChainId, hash: string): Promise<Awaited<ReturnType<ChainAdapter['tx']>>> {
     const a = this.map.get(chain);
     if (!a) return null;

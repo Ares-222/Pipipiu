@@ -7,3 +7,4 @@ data/
 
 # локальный кэш wrangler (account-сессии)
 worker/.wrangler/cache/wrangler-account.json
+.dev.vars

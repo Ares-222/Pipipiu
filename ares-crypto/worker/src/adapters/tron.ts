@@ -147,64 +147,13 @@ export class TronAdapter implements ChainAdapter {
   async transactions(addr: string, page?: Page): Promise<TxPage> {
     const limit = Math.min(page?.limit ?? 200, 200);
     const providers: string[] = [];
-    let txs: Tx[] = [];
-    let partial = false;
-
-    // native TRX transfers
-    try {
-      const r = await fetchJson<{ data: TronGridTxRaw[]; success?: boolean }>(
-        `${TG}/v1/accounts/${addr}/transactions?limit=${limit}`,
-        { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
-      );
-      providers.push('trongrid');
-      for (const raw of r.data ?? []) {
-        const c = raw.raw_data?.contract?.[0];
-        if (!c || c.type !== 'TransferContract') continue;
-        const from = await hexToTronBase58(c.parameter.value.owner_address ?? '');
-        const to = await hexToTronBase58(c.parameter.value.to_address ?? '');
-        if (!from || !to) continue;
-        const dir = to === addr && from === addr ? 'self' : to === addr ? 'in' : from === addr ? 'out' : 'self';
-        txs.push({
-          hash: raw.txID,
-          chain: 'tron',
-          ts: Math.floor(raw.block_timestamp / 1000),
-          from, to,
-          amount: (c.parameter.value.amount ?? 0) / 1e6,
-          asset: 'TRX',
-          fee: 0,
-          direction: dir,
-          kind: 'tx',
-        });
-      }
-    } catch {
-      partial = true;
-    }
-
-    // TRC-20 transfers (USDT etc.)
-    try {
-      const r = await fetchJson<{ data: Trc20Raw[]; success?: boolean }>(
-        `${TG}/v1/accounts/${addr}/transactions/trc20?limit=${limit}`,
-        { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
-      );
-      for (const raw of r.data ?? []) {
-        const dir = raw.to === addr && raw.from === addr ? 'self' : raw.to === addr ? 'in' : raw.from === addr ? 'out' : 'self';
-        txs.push({
-          hash: raw.transaction_id,
-          chain: 'tron',
-          ts: Math.floor(raw.block_timestamp / 1000),
-          from: raw.from,
-          to: raw.to,
-          amount: toNum(raw.value) / 10 ** (raw.token_info.decimals || 6),
-          asset: raw.token_info.symbol || 'TRC20',
-          contract: raw.token_info.address,
-          fee: 0,
-          direction: dir,
-          kind: 'token',
-        });
-      }
-    } catch {
-      partial = true;
-    }
+    const txs: Tx[] = [];
+    const n = await this.fetchNative(addr, limit);
+    const t = await this.fetchTrc20(addr, limit);
+    if (!n.failed) providers.push('trongrid');
+    if (!t.failed) providers.push('trongrid');
+    txs.push(...n.txs, ...t.txs);
+    let partial = n.failed || t.failed;
 
     // Fallback if TronGrid failed completely: Tronscan transfers API.
     if (txs.length === 0 && partial) {
@@ -236,6 +185,89 @@ export class TronAdapter implements ChainAdapter {
 
     txs.sort((a, b) => b.ts - a.ts);
     return { txs, partial, providers };
+  }
+
+  // v8: полная история для PDF-выгрузки (/transh → «все транзакции»). transactions()
+  // отдаёт одну страницу без курсора, поэтому fingerprint-пагинация обоих потоков
+  // TronGrid (native + TRC-20) живёт здесь, внутри адаптера (tgHeaders + breaker).
+  async transactionsDeep(addr: string, cap = 500): Promise<Tx[]> {
+    const acc: Tx[] = [];
+    const fp: { native?: string; trc20?: string } = {};
+    for (let round = 0; round < 8 && acc.length < cap * 2; round++) {
+      const [n, t] = await Promise.all([
+        this.fetchNative(addr, 200, fp.native),
+        this.fetchTrc20(addr, 200, fp.trc20),
+      ]);
+      fp.native = n.fingerprint;
+      fp.trc20 = t.fingerprint;
+      acc.push(...n.txs, ...t.txs);
+      if (!fp.native && !fp.trc20) break; // оба потока исчерпаны
+    }
+    acc.sort((a, b) => b.ts - a.ts);
+    return acc.slice(0, cap);
+  }
+
+  private async fetchNative(addr: string, limit: number, fingerprint?: string): Promise<{ txs: Tx[]; failed: boolean; fingerprint?: string }> {
+    try {
+      const url = `${TG}/v1/accounts/${addr}/transactions?limit=${limit}${fingerprint ? `&fingerprint=${encodeURIComponent(fingerprint)}` : ''}`;
+      const r = await fetchJson<{ data: TronGridTxRaw[]; success?: boolean; meta?: { fingerprint?: string } }>(
+        url,
+        { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
+      );
+      const txs: Tx[] = [];
+      for (const raw of r.data ?? []) {
+        const c = raw.raw_data?.contract?.[0];
+        if (!c || c.type !== 'TransferContract') continue;
+        const from = await hexToTronBase58(c.parameter.value.owner_address ?? '');
+        const to = await hexToTronBase58(c.parameter.value.to_address ?? '');
+        if (!from || !to) continue;
+        const dir = to === addr && from === addr ? 'self' : to === addr ? 'in' : from === addr ? 'out' : 'self';
+        txs.push({
+          hash: raw.txID,
+          chain: 'tron',
+          ts: Math.floor(raw.block_timestamp / 1000),
+          from, to,
+          amount: (c.parameter.value.amount ?? 0) / 1e6,
+          asset: 'TRX',
+          fee: 0,
+          direction: dir,
+          kind: 'tx',
+        });
+      }
+      return { txs, failed: false, fingerprint: r.meta?.fingerprint };
+    } catch {
+      return { txs: [], failed: true };
+    }
+  }
+
+  private async fetchTrc20(addr: string, limit: number, fingerprint?: string): Promise<{ txs: Tx[]; failed: boolean; fingerprint?: string }> {
+    try {
+      const url = `${TG}/v1/accounts/${addr}/transactions/trc20?limit=${limit}${fingerprint ? `&fingerprint=${encodeURIComponent(fingerprint)}` : ''}`;
+      const r = await fetchJson<{ data: Trc20Raw[]; success?: boolean; meta?: { fingerprint?: string } }>(
+        url,
+        { provider: 'trongrid', breaker: this.ctx.breaker, headers: tgHeaders(this.ctx) },
+      );
+      const txs: Tx[] = [];
+      for (const raw of r.data ?? []) {
+        const dir = raw.to === addr && raw.from === addr ? 'self' : raw.to === addr ? 'in' : raw.from === addr ? 'out' : 'self';
+        txs.push({
+          hash: raw.transaction_id,
+          chain: 'tron',
+          ts: Math.floor(raw.block_timestamp / 1000),
+          from: raw.from,
+          to: raw.to,
+          amount: toNum(raw.value) / 10 ** (raw.token_info.decimals || 6),
+          asset: raw.token_info.symbol || 'TRC20',
+          contract: raw.token_info.address,
+          fee: 0,
+          direction: dir,
+          kind: 'token',
+        });
+      }
+      return { txs, failed: false, fingerprint: r.meta?.fingerprint };
+    } catch {
+      return { txs: [], failed: true };
+    }
   }
 
   async tx(hash: string): Promise<Tx | null> {
