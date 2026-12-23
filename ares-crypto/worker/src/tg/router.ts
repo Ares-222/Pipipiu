@@ -10,6 +10,7 @@ import type { WalletReport } from '../core/types.ts';
 import { reportKb, txKb, historyKb, p2pKb, watchAlertKb, transhKb, menuPanel, menuMessage } from './keyboards.ts';
 import { buildTxHistoryPdf, explorerTxUrl, CHAIN_NAMES } from './txpdf.ts';
 import { buildAmlPdf } from './amlpdf.ts';
+import { buildFullReportPdf } from './fullpdf.ts';
 import type { ChainId } from '../core/types.ts';
 import { resolveInput, suggestFixes } from '../core/detect.ts';
 import { runTrace } from '../engine/tracer.ts';
@@ -707,10 +708,20 @@ async function handleCallback(deps: RouterDeps, data: string, chatId: number, cb
     const prompt = (msg: string) => api.sendMessage(chatId, msg);
     switch (act) {
       case 'm-check': await prompt('🔍 Пришли адрес одним сообщением (TRON/TON/ETH/BTC/Solana) — сделаю быстрый отчёт с рисками и кнопками.'); return;
-      case 'm-tx': await prompt('🧭 Пришли адрес — покажу последние 30 транзакций и кнопку «📄 Все транзакции (PDF в чат)».'); return;
+      case 'm-hash': await prompt('🧾 Пришли хэш транзакции — разберу: откуда, куда, сумма, метки контрагентов.'); return;
+      case 'm-aml': await prompt('🛡 Пришли адрес — соберу AML/KYT-досье PDF в чат с разбивкой источников риска.'); return;
       case 'm-trace': await prompt('🕵️ Пришли адрес — запущу расследование: граф потоков, «куда утекло», распутывание миксеров.'); return;
-      case 'm-aml': await prompt('🛡 Пришли адрес — соберу AML/KYT-досье с разбивкой источников риска.'); return;
+      case 'm-cmp': await prompt('⚖️ Пришли два адреса через пробел — сравню профили, объёмы и риски.'); return;
+      case 'm-multi': await prompt('🧩 Пришли адреса через пробел (2–5) — соберу мультичейн-сводку по всем сетям.'); return;
+      case 'm-fullpdf': await prompt('📄 Пришли адрес — соберу полный аналитический отчёт PDF в чат: вердикт, профиль, признаки, AML, методология.'); return;
+      case 'm-tx': await prompt('🧭 Пришли адрес — покажу последние 30 транзакций и кнопку «📄 Все транзакции (PDF в чат)».'); return;
+      case 'm-ai': await prompt('🤖 Пришли адрес — соберу отчёт и дам AI-комментарий с вероятностным выводом.'); return;
+      case 'm-ton': await prompt('📨 Пришли @username, номер телефона или .ton-домен — соберу TON OSINT: связи, NFT, DNS.'); return;
+      case 'm-tonsearch': await prompt('🔎 Пришли адрес или username — найду упоминания и переводы в TON.'); return;
+      case 'm-p2p': await handleCommand(deps, 'p2p', '', chatId); return;
       case 'm-watch': await prompt('🔔 Пришли адрес — поставлю на мониторинг каждые 5 минут с пушами о движениях.'); return;
+      case 'm-watchlist': await handleCommand(deps, 'watchlist', '', chatId); return;
+      case 'm-report': await prompt('🚨 Пришли адрес скама — уйдет жалоба на модерацию админу (/report).'); return;
       case 'm-hist': await handleCommand(deps, 'history', '', chatId); return;
       case 'm-quota': await handleCommand(deps, 'quota', '', chatId); return;
       case 'm-set': await handleCommand(deps, 'settings', '', chatId); return;
@@ -802,6 +813,26 @@ async function handleCallback(deps: RouterDeps, data: string, chatId: number, cb
         const pdf = await buildAmlPdf(rep);
         const fname = `aml-${chain}-${arg.slice(0, 7)}-${new Date().toISOString().slice(0, 10)}.pdf`;
         await api.sendDocument(chatId, pdf, fname, `AML/KYT-досье: риск ${aml.score}/100 · ${rep.chains[0].chain.toUpperCase()} · собрано в чате, без входа в mini-app.`);
+      } catch (e) {
+        await api.sendMessage(chatId, friendlyError(e));
+      }
+      return;
+    }
+    case 'fullpdf': {
+      // Полный аналитический отчёт PDF в чат (23.12): место кнопки «AML-детали».
+      // Квота deep — как у тяжёлых артефактов (trace/transh).
+      const q = await checkQuota(ctx, chatId, 'deep');
+      if (!q.ok) { await api.sendMessage(chatId, quotaText('deep', q.left, q.resetLocal)); return; }
+      const adapter = deps.registry.get(chain as ChainId);
+      if (!adapter || !arg) { await api.sendMessage(chatId, 'Не распознал адрес для полного отчёта.'); return; }
+      await api.sendMessage(chatId, '📄 Собираю полный аналитический отчёт PDF: вердикт, профиль, признаки, AML…');
+      try {
+        const rep = await buildWalletReport(ctx, deps.registry, arg, { withAml: true });
+        if (!rep.chains.length) { await api.sendMessage(chatId, 'Отчёт недоступен для этого ввода.'); return; }
+        await incQuota(ctx, chatId, 'deep');
+        const pdf = await buildFullReportPdf(rep);
+        const fname = `report-${chain}-${arg.slice(0, 7)}-${new Date().toISOString().slice(0, 10)}.pdf`;
+        await api.sendDocument(chatId, pdf, fname, `Полный отчёт: риск ${rep.verdict.score}/100 · ${CHAIN_NAMES[chain] ?? chain} · собрано в чате, без mini-app.`);
       } catch (e) {
         await api.sendMessage(chatId, friendlyError(e));
       }

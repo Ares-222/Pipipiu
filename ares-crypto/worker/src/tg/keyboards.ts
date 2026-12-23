@@ -25,7 +25,9 @@ export function reportKb(opts: {
   const rows: InlineKeyboardMarkup['inline_keyboard'] = [];
   rows.push([
     { text: '🔍 Расследование', callback_data: `trace:${opts.chain}:${opts.addr}` },
-    { text: '🛡 AML-детали', callback_data: `aml:${opts.chain}:${opts.addr}` },
+    // «AML-детали» убрана (23.12, заказчик) — её место занял полный PDF-отчёт;
+    // AML-информация остаётся в чате кнопкой «🛡 AML-отчёт (PDF)» ниже.
+    { text: '📄 Полный отчёт (PDF)', callback_data: `fullpdf:${opts.chain}:${opts.addr}` },
     { text: '🤖 AI', callback_data: `ai:${opts.chain}:${opts.addr}` },
   ]);
   const photoUrl = miniAppUrl(opts.miniappUrl, opts.addr);
@@ -105,20 +107,23 @@ export function transhKb(chain: string, addr: string, explorerUrl?: string | nul
     [{ text: '📄 Все транзакции (PDF в чат)', callback_data: `txpdf:${chain}:${addr}` }],
   ];
   if (explorerUrl) rows.push([{ text: '🌐 Последние в эксплорере', url: explorerUrl }]);
-  rows.push([{ text: '📊 Полный отчёт', callback_data: `cp:${chain}:${addr}` }]);
+  rows.push([{ text: '📊 Полный отчёт (PDF в чат)', callback_data: `fullpdf:${chain}:${addr}` }]);
   return { inline_keyboard: rows };
 }
 
-// v8.1 (заказчик, скрин ARES GYM): меню — СОБЩЕНИЕ с инлайн-кнопками сеткой, а не
-// reply-клавиатура. «Пришли боту любой символ — меню откроется снова» — так и делаем:
-// нераспознанный ввод заново открывает панель.
-export const MENU_VERSION = 'v8.0';
+// v8.1 (заказчик, скрин ARES GYM): меню — СОБЩЕНИЕ с инлайн-кнопками сеткой; нераспознанный
+// ввод заново открывает панель. v8.3 (заказчик 23.12): сегменты ПРОВЕРКИ/ОТЧЁТЫ/СЕРВИС,
+// под ними раскиданы ВСЕ /команды — управление полноценно через меню.
+export const MENU_VERSION = 'v8.3';
 
 export function menuMessage(): string {
   return [
     `⚔️ <b>ARES CRYPTO — МЕНЮ</b>`,
     ``,
-    `Всё управление — кнопками ниже. Полные досье, PDF-отчёты и граф потоков — в мини-аппе.`,
+    `<b>🔍 Проверки</b> — кошелёк, хэш транзакции, AML-досье, расследование, сравнение, мультичейн.`,
+    `<b>📊 Отчёты и потоки</b> — транзакции + PDF, полный отчёт PDF, AI-вердикт, TON OSINT, TON-поиск, P2P-карта.`,
+    `<b>⚙️ Сервис</b> — история, мониторинг, жалоба на скам, квоты, настройки, помощь.`,
+    ``,
     `Пришли боту любой символ — меню откроется снова. Адрес — сразу сделаю отчёт.`,
     ``,
     `<i>ARES CRYPTO · меню ${MENU_VERSION}</i>`,
@@ -127,28 +132,49 @@ export function menuMessage(): string {
 
 export function menuPanel(miniappUrl?: string, isAdmin = false): InlineKeyboardMarkup {
   const rows: InlineKeyboardMarkup['inline_keyboard'] = [
+    // ПРОВЕРКИ
     [
-      { text: '🔍 Проверить кошелёк', callback_data: 'm-check' },
-      { text: '🧭 Транзакции', callback_data: 'm-tx' },
+      { text: '🔍 Кошелёк', callback_data: 'm-check' },
+      { text: '🧾 Хэш tx', callback_data: 'm-hash' },
     ],
     [
+      { text: '🛡 AML-досье', callback_data: 'm-aml' },
       { text: '🕵️ Расследование', callback_data: 'm-trace' },
-      { text: '🛡 AML-отчёт', callback_data: 'm-aml' },
     ],
-  ];
-  const appUrl = miniAppUrl(miniappUrl);
-  if (appUrl) rows.push([{ text: '🌐 ОТКРЫТЬ ARES CRYPTO', web_app: { url: appUrl } }]);
-  rows.push(
+    [
+      { text: '⚖️ Сравнение', callback_data: 'm-cmp' },
+      { text: '🧩 Мультичейн', callback_data: 'm-multi' },
+    ],
+    // ОТЧЁТЫ И ПОТОКИ
+    [
+      { text: '🧭 Транзакции', callback_data: 'm-tx' },
+      { text: '📄 Полный отчёт (PDF)', callback_data: 'm-fullpdf' },
+    ],
+    [
+      { text: '🤖 AI-вердикт', callback_data: 'm-ai' },
+      { text: '📨 TON OSINT', callback_data: 'm-ton' },
+    ],
+    [
+      { text: '🔎 TON-поиск', callback_data: 'm-tonsearch' },
+      { text: '🗺 P2P-карта', callback_data: 'm-p2p' },
+    ],
+    // СЕРВИС
     [
       { text: '📜 История', callback_data: 'm-hist' },
       { text: '🔔 Мониторинг', callback_data: 'm-watch' },
+    ],
+    [
+      { text: '🚨 Жалоба на скам', callback_data: 'm-report' },
+      { text: '🔔 Мой список', callback_data: 'm-watchlist' },
     ],
     [
       { text: '📊 Квоты', callback_data: 'm-quota' },
       { text: '⚙️ Настройки', callback_data: 'm-set' },
     ],
     [{ text: '❓ Помощь', callback_data: 'm-help' }],
-  );
+  ];
   if (isAdmin) rows.push([{ text: '🛡 Владелец', callback_data: 'm-admin' }]);
+  const appUrl = miniAppUrl(miniappUrl);
+  if (appUrl) rows.push([{ text: '🌐 ОТКРЫТЬ ARES CRYPTO', web_app: { url: appUrl } }]);
   return { inline_keyboard: rows };
 }
